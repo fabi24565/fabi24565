@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mille — invoice extraction</title>
+    <style>
+      :root {
+        --bg: #0f1115;
+        --panel: #171a21;
+        --line: #262a33;
+        --ink: #e6e8ec;
+        --muted: #98a0ad;
+        --accent: #4f8cff;
+        --good: #3ecf8e;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        display: flex;
+        justify-content: center;
+        padding: 48px 20px;
+      }
+      main { width: 100%; max-width: 760px; }
+      h1 { font-size: 28px; margin: 0 0 4px; }
+      .tag { color: var(--accent); font-weight: 600; }
+      p.sub { color: var(--muted); margin: 0 0 28px; }
+      .drop {
+        border: 1.5px dashed var(--line);
+        border-radius: 14px;
+        background: var(--panel);
+        padding: 40px 24px;
+        text-align: center;
+        cursor: pointer;
+        transition: border-color .15s, background .15s;
+      }
+      .drop:hover, .drop.hot { border-color: var(--accent); background: #1b1f28; }
+      .drop strong { display: block; margin-bottom: 6px; }
+      .drop span { color: var(--muted); font-size: 13px; }
+      input[type=file] { display: none; }
+      .result { margin-top: 28px; display: none; }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+      .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+      .card .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
+      .pill {
+        display: inline-block; padding: 2px 10px; border-radius: 999px;
+        font-size: 12px; font-weight: 600; background: #1b2740; color: var(--accent);
+      }
+      .note { color: var(--muted); font-size: 13px; margin: 8px 0 16px; }
+      pre {
+        background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+        padding: 16px; overflow: auto; font-size: 13px; color: #cbd2dc;
+      }
+      .err { color: #ff6b6b; }
+      footer { margin-top: 36px; color: var(--muted); font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1><span class="tag">Mille</span> — invoice extraction</h1>
+      <p class="sub">Drop a supplier invoice (PDF or image). Get structured data and the correct EU VAT treatment.</p>
+
+      <label class="drop" id="drop">
+        <strong id="droplabel">Click or drop an invoice here</strong>
+        <span>PDF, PNG, JPG · runs on a sample invoice if no API key is set</span>
+        <input type="file" id="file" accept="application/pdf,image/*" />
+      </label>
+
+      <section class="result" id="result"></section>
+
+      <footer>MVP demo. VAT output is illustrative — validate against current law before production use.</footer>
+    </main>
+
+    <script>
+      const drop = document.getElementById("drop");
+      const input = document.getElementById("file");
+      const label = document.getElementById("droplabel");
+      const result = document.getElementById("result");
+
+      drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("hot"); });
+      drop.addEventListener("dragleave", () => drop.classList.remove("hot"));
+      drop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        drop.classList.remove("hot");
+        if (e.dataTransfer.files.length) upload(e.dataTransfer.files[0]);
+      });
+      input.addEventListener("change", () => { if (input.files.length) upload(input.files[0]); });
+
+      async function upload(file) {
+        label.textContent = "Extracting " + file.name + "…";
+        result.style.display = "none";
+        const body = new FormData();
+        body.append("file", file);
+        try {
+          const res = await fetch("/api/extract", { method: "POST", body });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Request failed");
+          render(data);
+        } catch (err) {
+          result.style.display = "block";
+          result.innerHTML = '<p class="err">' + err.message + "</p>";
+        } finally {
+          label.textContent = "Click or drop an invoice here";
+        }
+      }
+
+      function render(data) {
+        const inv = data.invoice, v = data.vat;
+        const recon = v.reconciles_with_document
+          ? '<span style="color:var(--good)">✓ matches document</span>'
+          : '<span class="err">⚠ differs from printed total</span>';
+        result.style.display = "block";
+        result.innerHTML = `
+          <div class="grid">
+            <div class="card"><div class="k">Supplier</div><div class="v">${inv.supplier_name}</div><div class="note">${inv.supplier_country} · ${inv.supplier_vat_id || "no VAT ID"}</div></div>
+            <div class="card"><div class="k">Buyer</div><div class="v">${inv.buyer_name}</div><div class="note">${inv.buyer_country} · ${inv.buyer_vat_id || "no VAT ID"}</div></div>
+            <div class="card"><div class="k">Invoice</div><div class="v">${inv.invoice_number}</div><div class="note">${inv.issue_date}</div></div>
+            <div class="card"><div class="k">Treatment</div><div class="v"><span class="pill">${v.treatment}</span></div><div class="note">${v.reverse_charge ? "buyer self-accounts" : "VAT charged by supplier"}</div></div>
+            <div class="card"><div class="k">Net</div><div class="v">${inv.currency} ${v.net}</div></div>
+            <div class="card"><div class="k">VAT (${(parseFloat(v.rate)*100).toFixed(0)}%)</div><div class="v">${inv.currency} ${v.vat}</div></div>
+            <div class="card"><div class="k">Gross</div><div class="v">${inv.currency} ${v.gross}</div><div class="note">${recon}</div></div>
+            <div class="card"><div class="k">Line items</div><div class="v">${inv.line_items.length}</div></div>
+          </div>
+          <p class="note">${v.note}</p>
+          <pre>${JSON.stringify(data, null, 2)}</pre>`;
+      }
+    </script>
+  </body>
+</html>
